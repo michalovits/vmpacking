@@ -87,8 +87,6 @@ class Packing
 
     void decantGuests();
 
-    void addHost(std::unique_ptr<Host> host);
-
     [[nodiscard]] size_t guestCount() const;
     [[nodiscard]] size_t hostCount() const;
 

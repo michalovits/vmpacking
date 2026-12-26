@@ -118,42 +118,12 @@ struct ProfitOption
     }
 };
 
-struct GuestSelection
+struct CostEntry
 {
-    size_t pageCount;
+    size_t pageCount = std::numeric_limits<size_t>::max();
 
-    // TODO avoid copying guests, instead reference other entries in the cost table and backtrack
-    std::vector<const Guest *> guests;
-
-    GuestSelection() : pageCount(std::numeric_limits<size_t>::max()) {}
-    GuestSelection(const size_t pageCount, std::vector<const Guest *> guests)
-        : pageCount(pageCount), guests(std::move(guests))
-    {
-    }
-
-    void setFromSelection(const std::vector<ClusterTree::NodeId> &selection,
-                          const std::unordered_set<int> &pages, const ClusterTree &tree)
-    {
-        pageCount = pages.size();
-        guests.clear();
-        guests.reserve(selection.size());
-
-        for (const ClusterTree::NodeId selected : selection) {
-            if (tree.isLeafNode(selected)) {
-                guests.push_back(tree.guestOfNode(selected));
-            }
-        }
-    }
-
-    void setFromCombinationOfDisjoint(const GuestSelection &a, const GuestSelection &b)
-    {
-        pageCount = a.pageCount + b.pageCount;
-
-        guests.clear();
-        guests.reserve(a.guests.size() + b.guests.size());
-        guests.insert(guests.end(), a.guests.begin(), a.guests.end());
-        guests.insert(guests.end(), b.guests.begin(), b.guests.end());
-    }
+    size_t childSelectionMask = 0;
+    size_t childProfitTarget = 0;
 };
 
 static std::pair<std::vector<ClusterTree::NodeId>, std::unordered_set<int>>
@@ -175,55 +145,47 @@ selectNodesByMask(const ClusterTree &tree, const std::vector<ClusterTree::NodeId
 }
 
 static size_t makeAccessibleChildrenMask(const std::vector<ClusterTree::NodeId> &children,
-                                         const std::vector<ClusterTree::NodeId> &allowedParents,
+                                         const std::vector<ClusterTree::NodeId> &selectedParents,
                                          const ClusterTree &tree)
 {
     size_t accessibleChildrenMask = 0;
     for (size_t i = 0; i < children.size(); ++i) {
-        const auto &trueParents = tree.parentsOfNode(children[i]);
+        const auto isSelected = [&](const ClusterTree::NodeId parent) {
+            return std::ranges::find(selectedParents, parent) != selectedParents.end();
+        };
 
-        for (const ClusterTree::NodeId parentCandidate : allowedParents) {
-            if (std::ranges::find(trueParents, parentCandidate) != trueParents.end()) {
-                accessibleChildrenMask |= 1ULL << i;
-                break;
-            }
+        if (std::ranges::all_of(tree.parentsOfNode(children[i]), isSelected)) {
+            accessibleChildrenMask |= 1ULL << i;
         }
     }
     return accessibleChildrenMask;
 }
 
-static bool checkAllAccessible(const size_t childrenMask, const size_t accessibleMask)
+static CostEntry findLowestCostAccessibleSelection(const auto &costs,
+                                                   const ClusterTree::ClusterId cid,
+                                                   const size_t accessibleMask,
+                                                   const size_t profitTarget,
+                                                   const ClusterTree &tree)
 {
-    return (childrenMask & ~accessibleMask) == 0;
-}
+    const size_t degree = tree.childrenOfCluster(cid).size();
+    CostEntry lowestCost;
 
-static std::optional<GuestSelection>
-findLowestCostAccessibleSelection(const auto &costs, const ClusterTree::ClusterId cid,
-                                  const size_t accessibleMask, const size_t profitTarget,
-                                  const ClusterTree &tree)
-{
-    const auto &nodes = tree.nodesOfCluster(cid);
-    assert(nodes.size() < 64);
-
-    const GuestSelection *lowestCost = nullptr;
-
-    for (uint64_t selectionMask = 0; selectionMask < 1ULL << nodes.size(); ++selectionMask) {
-        if (!checkAllAccessible(selectionMask, accessibleMask)) {
-            continue;
-        }
-
-        const size_t degree = tree.childrenOfCluster(cid).size();
+    // Try every subset of the accessible nodes in ascending order
+    size_t selectionMask = 0;
+    do {
         // Assume we have already processed the child nodes by topological sort
-        const auto &cost = costs.at({ cid, selectionMask, degree, profitTarget });
+        const size_t pageCount = costs.at({ cid, selectionMask, degree, profitTarget }).pageCount;
 
-        if (lowestCost == nullptr || cost.pageCount < lowestCost->pageCount) {
-            lowestCost = &cost;
+        if (pageCount < lowestCost.pageCount) {
+            lowestCost = { pageCount, selectionMask, profitTarget };
         }
-    }
-    return lowestCost ? std::optional(*lowestCost) : std::nullopt;
+        selectionMask = (selectionMask - accessibleMask) & accessibleMask;
+    } while (selectionMask != 0);
+
+    return lowestCost;
 }
 
-static std::optional<GuestSelection>
+static std::optional<ProfitOption>
 findMostProfitableScenarioAtRoot(const auto &costs, const ClusterTree &tree, const size_t capacity)
 {
     using ClusterId = ClusterTree::ClusterId;
@@ -232,17 +194,17 @@ findMostProfitableScenarioAtRoot(const auto &costs, const ClusterTree &tree, con
     const size_t rootDegree = tree.childrenOfCluster(rootCid).size();
 
     size_t bestProfit = 0;
-    const GuestSelection *bestProfitCost = nullptr;
+    std::optional<ProfitOption> bestProfitOption;
 
     for (auto &[key, value] : costs) {
         if (key.cid == rootCid && key.childCount == rootDegree && key.profitTarget > bestProfit &&
             value.pageCount <= capacity) {
             bestProfit = key.profitTarget;
-            bestProfitCost = &value;
+            bestProfitOption = key;
         }
     }
 
-    return bestProfitCost ? std::optional(*bestProfitCost) : std::nullopt;
+    return bestProfitOption;
 }
 
 Host maximiseOneHostByClusterTree(const ClusterTree &tree,
@@ -253,7 +215,7 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
 
     const size_t capacity = tree.capacity();
 
-    std::unordered_map<ProfitOption, GuestSelection,
+    std::unordered_map<ProfitOption, CostEntry,
                        decltype([](const ProfitOption &k) { return k.hash(); })>
         costs;
 
@@ -317,57 +279,63 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
                 // cost[n,s,0,p] = if (sum profit in s) >= p then |union pages in s| else +inf
                 ProfitOption curKey{ cid, curMask, 0, profitTarget };
                 if (curSelectionPages.size() > capacity || profitMade < profitTarget) {
-                    costs[curKey] = GuestSelection();
+                    costs[curKey] = CostEntry();
                 }
                 else {
-                    costs[curKey].setFromSelection(curSelection, curSelectionPages, tree);
+                    costs[curKey] = { .pageCount = curSelectionPages.size() };
+                }
+            }
+
+            // Allow taking from the first j children at a time
+            for (size_t j = 1; j <= curChildren.size(); ++j) {
+                // Only those nodes in the child cluster that have all their parents in
+                // the current selection are accessible, as the mask must be over all the
+                // cluster's nodes
+                const ClusterId newChildCid = curChildren[j - 1];
+                const size_t accessibleChildrenMask = makeAccessibleChildrenMask(
+                    tree.nodesOfCluster(newChildCid), curSelection, tree);
+
+                // The least cost of making each profit from the newly considered child cluster
+                std::vector<CostEntry> childCosts;
+                for (size_t childProfit = 0; childProfit <= profitUpperBounds.at(newChildCid);
+                     ++childProfit) {
+                    childCosts.push_back(findLowestCostAccessibleSelection(
+                        costs, newChildCid, accessibleChildrenMask, childProfit, tree));
                 }
 
-                // Allow taking from the first j children at a time
-                for (size_t j = 1; j <= curChildren.size(); ++j) {
+                for (size_t profitTarget = 0; profitTarget <= profitUpperBounds[cid];
+                     ++profitTarget) {
                     // We will compute cost[n, s, j, p]
-                    curKey = { cid, curMask, j, profitTarget };
                     // Try to do better than with j - 1 children
-                    costs[curKey] = costs.at({ cid, curMask, j - 1, profitTarget });
-
-                    // Only those nodes in the child cluster that have at least one parent in
-                    // the current selection are accessible, as the mask must be over all the
-                    // cluster's nodes
-
-                    // TODO as a performance optimisation, consider computing the subset of viable
-                    // children first, then generate *its* subsets instead
-
-                    const ClusterId newChildCid = curChildren[j - 1];
-                    const auto &newChildNodes = tree.nodesOfCluster(newChildCid);
-                    const size_t accessibleChildrenMask =
-                        makeAccessibleChildrenMask(newChildNodes, curSelection, tree);
+                    CostEntry lowestCost{
+                        .pageCount = costs.at({ cid, curMask, j - 1, profitTarget }).pageCount
+                    };
 
                     // Try to make `profitComplement` profit from the newly considered child
                     // cluster
                     for (size_t profitComplement = 0;
-                         profitComplement <=
-                         std::min(profitTarget, profitUpperBounds.at(newChildCid));
+                         profitComplement < std::min(profitTarget + 1, childCosts.size());
                          ++profitComplement) {
-                        const auto bestChildCost =
-                            findLowestCostAccessibleSelection(
-                                costs, newChildCid, accessibleChildrenMask, profitComplement, tree)
-                                .value_or(GuestSelection());
-                        const auto &prevCost =
-                            costs.at({ cid, curMask, j - 1, profitTarget - profitComplement });
+                        const CostEntry &childCost = childCosts[profitComplement];
+                        const size_t prevPageCount =
+                            costs.at({ cid, curMask, j - 1, profitTarget - profitComplement })
+                                .pageCount;
 
-                        if (bestChildCost.pageCount == std::numeric_limits<size_t>::max() ||
-                            prevCost.pageCount == std::numeric_limits<size_t>::max()) {
+                        if (childCost.pageCount == std::numeric_limits<size_t>::max() ||
+                            prevPageCount == std::numeric_limits<size_t>::max()) {
                             continue;
                         }
 
-                        const size_t candidatePageCount =
-                            prevCost.pageCount + bestChildCost.pageCount;
+                        const size_t candidatePageCount = prevPageCount + childCost.pageCount;
 
                         if (candidatePageCount <= capacity &&
-                            candidatePageCount < costs.at(curKey).pageCount) {
-                            costs[curKey].setFromCombinationOfDisjoint(prevCost, bestChildCost);
+                            candidatePageCount < lowestCost.pageCount) {
+                            lowestCost = { candidatePageCount, childCost.childSelectionMask,
+                                           profitComplement };
                         }
                     }
+
+                    costs[{ cid, curMask, j, profitTarget }] = lowestCost;
                 }
             }
         }
@@ -375,12 +343,38 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
 
     Host host(capacity);
 
-    const auto bestCost = findMostProfitableScenarioAtRoot(costs, tree, capacity);
-    if (!bestCost.has_value()) {
+    const auto bestOption = findMostProfitableScenarioAtRoot(costs, tree, capacity);
+    if (!bestOption.has_value()) {
         return host;
     }
 
-    host.addGuests(bestCost->guests.begin(), bestCost->guests.end());
+    // Backtrack to reconstruct the guest vector
+    std::vector<const Guest *> guests;
+    std::vector<ProfitOption> optionsToVisit{ *bestOption };
+
+    while (!optionsToVisit.empty()) {
+        ProfitOption option = optionsToVisit.back();
+        optionsToVisit.pop_back();
+
+        const auto &nodes = tree.nodesOfCluster(option.cid);
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (option.selectionMask & 1ULL << i && tree.isLeafNode(nodes[i])) {
+                guests.push_back(tree.guestOfNode(nodes[i]));
+            }
+        }
+
+        for (; option.childCount > 0; --option.childCount) {
+            const CostEntry &cost = costs.at(option);
+            const ClusterId childCid = tree.childrenOfCluster(option.cid)[option.childCount - 1];
+
+            optionsToVisit.push_back({ childCid, cost.childSelectionMask,
+                                       tree.childrenOfCluster(childCid).size(),
+                                       cost.childProfitTarget });
+            option.profitTarget -= cost.childProfitTarget;
+        }
+    }
+
+    host.addGuests(guests.begin(), guests.end());
     return host;
 }
 
