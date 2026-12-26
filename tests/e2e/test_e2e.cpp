@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <vmp_clustertree.h>
+#include <vmp_clustertreebuilder.h>
 #include <vmp_clustertreeloader.h>
 #include <vmp_instance.h>
 #include <vmp_instanceloader.h>
@@ -111,4 +112,21 @@ TEST_CASE("e2e: cluster-tree instances", "[e2e]")
         requireValidPacking(vmp::solveByOpportunityAwareEfficiency, inst);
         requireValidPacking(vmp::solveByOverloadAndRemove, inst);
     }
+}
+
+TEST_CASE("e2e: cluster-tree guests with several parents", "[e2e]")
+{
+    vmp::ClusterTreeBuilder builder(5);
+    const size_t root = builder.rootCluster();
+    const size_t parentA = builder.addInnerNode(root, {}, { 1, 2 });
+    const size_t parentB = builder.addInnerNode(root, {}, { 3, 4 });
+
+    builder.addLeafNode({ parentA, parentB }, vmp::Guest({ 1, 2, 3, 4, 5 }), { 5 });
+    builder.addLeafNode({ parentA, parentB }, vmp::Guest({ 1, 2, 3, 4, 6 }), { 6 });
+    const auto inst = std::move(builder).build();
+
+    const auto solveByLocalClusterTree = [](const vmp::ClusterTree &tree) {
+        return vmp::solveByLocalClusterTree(tree);
+    };
+    requireValidPacking(+solveByLocalClusterTree, inst);
 }

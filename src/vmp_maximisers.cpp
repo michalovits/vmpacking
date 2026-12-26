@@ -145,18 +145,17 @@ selectNodesByMask(const ClusterTree &tree, const std::vector<ClusterTree::NodeId
 }
 
 static size_t makeAccessibleChildrenMask(const std::vector<ClusterTree::NodeId> &children,
-                                         const std::vector<ClusterTree::NodeId> &allowedParents,
+                                         const std::vector<ClusterTree::NodeId> &selectedParents,
                                          const ClusterTree &tree)
 {
     size_t accessibleChildrenMask = 0;
     for (size_t i = 0; i < children.size(); ++i) {
-        const auto &trueParents = tree.parentsOfNode(children[i]);
+        const auto isSelected = [&](const ClusterTree::NodeId parent) {
+            return std::ranges::find(selectedParents, parent) != selectedParents.end();
+        };
 
-        for (const ClusterTree::NodeId parentCandidate : allowedParents) {
-            if (std::ranges::find(trueParents, parentCandidate) != trueParents.end()) {
-                accessibleChildrenMask |= 1ULL << i;
-                break;
-            }
+        if (std::ranges::all_of(tree.parentsOfNode(children[i]), isSelected)) {
+            accessibleChildrenMask |= 1ULL << i;
         }
     }
     return accessibleChildrenMask;
@@ -308,7 +307,7 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
                         .pageCount = costs.at({ cid, curMask, j - 1, profitTarget }).pageCount
                     };
 
-                    // Only those nodes in the child cluster that have at least one parent in
+                    // Only those nodes in the child cluster that have all their parents in
                     // the current selection are accessible, as the mask must be over all the
                     // cluster's nodes
 
