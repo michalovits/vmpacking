@@ -126,22 +126,30 @@ struct CostEntry
     size_t childProfitTarget = 0;
 };
 
-static std::pair<std::vector<ClusterTree::NodeId>, std::unordered_set<int>>
+static std::pair<std::vector<ClusterTree::NodeId>, size_t>
 selectNodesByMask(const ClusterTree &tree, const std::vector<ClusterTree::NodeId> &pool,
                   const uint64_t mask)
 {
-    std::unordered_set<int> pages;
     std::vector<ClusterTree::NodeId> selection;
 
     for (uint64_t i = 0; i < pool.size(); ++i) {
         if (mask & 1ULL << i) {
-            const auto &nodePages = tree.pagesOfNode(pool[i]);
-            pages.insert(nodePages.begin(), nodePages.end());
             selection.push_back(pool[i]);
         }
     }
 
-    return { selection, pages };
+    if (selection.size() == 1) {
+        // Exit early to avoid unnecessary set building
+        return { selection, tree.pagesOfNode(selection.front()).size() };
+    }
+
+    std::unordered_set<int> pages;
+    for (const ClusterTree::NodeId nid : selection) {
+        const auto &nodePages = tree.pagesOfNode(nid);
+        pages.insert(nodePages.begin(), nodePages.end());
+    }
+
+    return { selection, pages.size() };
 }
 
 static size_t makeAccessibleChildrenMask(const std::vector<ClusterTree::NodeId> &children,
@@ -264,8 +272,7 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
         assert(curNodes.size() < 64);
         // Begin by considering every one of 2^(node count) choices of nodes from this cluster
         for (uint64_t curMask = 0; curMask < 1ULL << curNodes.size(); ++curMask) {
-            const auto [curSelection, curSelectionPages] =
-                selectNodesByMask(tree, curNodes, curMask);
+            const auto [curSelection, curPageCount] = selectNodesByMask(tree, curNodes, curMask);
 
             size_t profitMade = 0;
             for (const NodeId nid : curSelection) {
@@ -278,11 +285,11 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
                 // Initialise:
                 // cost[n,s,0,p] = if (sum profit in s) >= p then |union pages in s| else +inf
                 ProfitOption curKey{ cid, curMask, 0, profitTarget };
-                if (curSelectionPages.size() > capacity || profitMade < profitTarget) {
+                if (curPageCount > capacity || profitMade < profitTarget) {
                     costs[curKey] = CostEntry();
                 }
                 else {
-                    costs[curKey] = { .pageCount = curSelectionPages.size() };
+                    costs[curKey] = { .pageCount = curPageCount };
                 }
             }
 
