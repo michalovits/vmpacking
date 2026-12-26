@@ -51,23 +51,6 @@ TEST_CASE("Empty Packing initialisation", "[packing]")
     CHECK(packing.guestCount() == 0);
 }
 
-TEST_CASE("Packing::addHost updates counts", "[packing]")
-{
-    auto packing = vmp::Packing({});
-
-    const auto g1 = Guest({ 1 });
-    const auto g2 = Guest({ 2 });
-    const auto guests = std::vector{ &g1, &g2 };
-
-    auto host = std::make_unique<Host>(10);
-    host->addGuests(guests.begin(), guests.end());
-
-    packing.addHost(std::move(host));
-
-    CHECK(packing.hostCount() == 1);
-    CHECK(packing.guestCount() == 2);
-}
-
 TEST_CASE("Packing::hosts accessor", "[packing]")
 {
     const auto guest = Guest({ 1 });

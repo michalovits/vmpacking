@@ -19,14 +19,6 @@ void Packing::decantGuests()
     decantGuestByAllPartitioners<SetGuestIt>(hosts_);
 }
 
-void Packing::addHost(std::unique_ptr<Host> host)
-{
-    // TODO this copy is fine, but Packing is used as an intermediate representation in some
-    // solvers. Remove those uses of Packing.
-    guestCount_ += host->guestCount();
-    hosts_.push_back(std::move(host));
-}
-
 size_t Packing::guestCount() const
 {
     return guestCount_;
