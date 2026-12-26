@@ -161,41 +161,28 @@ static size_t makeAccessibleChildrenMask(const std::vector<ClusterTree::NodeId> 
     return accessibleChildrenMask;
 }
 
-static bool checkAllAccessible(const size_t childrenMask, const size_t accessibleMask)
-{
-    return (childrenMask & ~accessibleMask) == 0;
-}
-
-static ProfitOption findLowestCostAccessibleOption(const auto &costs,
+static CostEntry findLowestCostAccessibleSelection(const auto &costs,
                                                    const ClusterTree::ClusterId cid,
                                                    const size_t accessibleMask,
                                                    const size_t profitTarget,
                                                    const ClusterTree &tree)
 {
-    const auto &nodes = tree.nodesOfCluster(cid);
-    assert(nodes.size() < 64);
-
     const size_t degree = tree.childrenOfCluster(cid).size();
+    CostEntry lowestCost;
 
-    // The empty selection is always accessible
-    ProfitOption lowestCostOption{ cid, 0, degree, profitTarget };
-    size_t lowestPageCount = costs.at(lowestCostOption).pageCount;
-
-    for (uint64_t selectionMask = 1; selectionMask < 1ULL << nodes.size(); ++selectionMask) {
-        if (!checkAllAccessible(selectionMask, accessibleMask)) {
-            continue;
-        }
-
+    // Try every subset of the accessible nodes in ascending order
+    size_t selectionMask = 0;
+    do {
         // Assume we have already processed the child nodes by topological sort
-        const ProfitOption option{ cid, selectionMask, degree, profitTarget };
-        const size_t pageCount = costs.at(option).pageCount;
+        const size_t pageCount = costs.at({ cid, selectionMask, degree, profitTarget }).pageCount;
 
-        if (pageCount < lowestPageCount) {
-            lowestPageCount = pageCount;
-            lowestCostOption = option;
+        if (pageCount < lowestCost.pageCount) {
+            lowestCost = { pageCount, selectionMask, profitTarget };
         }
-    }
-    return lowestCostOption;
+        selectionMask = (selectionMask - accessibleMask) & accessibleMask;
+    } while (selectionMask != 0);
+
+    return lowestCost;
 }
 
 static std::optional<ProfitOption>
@@ -297,54 +284,58 @@ Host maximiseOneHostByClusterTree(const ClusterTree &tree,
                 else {
                     costs[curKey] = { .pageCount = curSelectionPages.size() };
                 }
+            }
 
-                // Allow taking from the first j children at a time
-                for (size_t j = 1; j <= curChildren.size(); ++j) {
+            // Allow taking from the first j children at a time
+            for (size_t j = 1; j <= curChildren.size(); ++j) {
+                // Only those nodes in the child cluster that have all their parents in
+                // the current selection are accessible, as the mask must be over all the
+                // cluster's nodes
+                const ClusterId newChildCid = curChildren[j - 1];
+                const size_t accessibleChildrenMask = makeAccessibleChildrenMask(
+                    tree.nodesOfCluster(newChildCid), curSelection, tree);
+
+                // The least cost of making each profit from the newly considered child cluster
+                std::vector<CostEntry> childCosts;
+                for (size_t childProfit = 0; childProfit <= profitUpperBounds.at(newChildCid);
+                     ++childProfit) {
+                    childCosts.push_back(findLowestCostAccessibleSelection(
+                        costs, newChildCid, accessibleChildrenMask, childProfit, tree));
+                }
+
+                for (size_t profitTarget = 0; profitTarget <= profitUpperBounds[cid];
+                     ++profitTarget) {
                     // We will compute cost[n, s, j, p]
-                    curKey = { cid, curMask, j, profitTarget };
                     // Try to do better than with j - 1 children
-                    costs[curKey] = {
+                    CostEntry lowestCost{
                         .pageCount = costs.at({ cid, curMask, j - 1, profitTarget }).pageCount
                     };
-
-                    // Only those nodes in the child cluster that have all their parents in
-                    // the current selection are accessible, as the mask must be over all the
-                    // cluster's nodes
-
-                    // TODO as a performance optimisation, consider computing the subset of viable
-                    // children first, then generate *its* subsets instead
-
-                    const ClusterId newChildCid = curChildren[j - 1];
-                    const auto &newChildNodes = tree.nodesOfCluster(newChildCid);
-                    const size_t accessibleChildrenMask =
-                        makeAccessibleChildrenMask(newChildNodes, curSelection, tree);
 
                     // Try to make `profitComplement` profit from the newly considered child
                     // cluster
                     for (size_t profitComplement = 0;
-                         profitComplement <=
-                         std::min(profitTarget, profitUpperBounds.at(newChildCid));
+                         profitComplement < std::min(profitTarget + 1, childCosts.size());
                          ++profitComplement) {
-                        const ProfitOption childOption = findLowestCostAccessibleOption(
-                            costs, newChildCid, accessibleChildrenMask, profitComplement, tree);
-                        const size_t childPageCount = costs.at(childOption).pageCount;
+                        const CostEntry &childCost = childCosts[profitComplement];
                         const size_t prevPageCount =
                             costs.at({ cid, curMask, j - 1, profitTarget - profitComplement })
                                 .pageCount;
 
-                        if (childPageCount == std::numeric_limits<size_t>::max() ||
+                        if (childCost.pageCount == std::numeric_limits<size_t>::max() ||
                             prevPageCount == std::numeric_limits<size_t>::max()) {
                             continue;
                         }
 
-                        const size_t candidatePageCount = prevPageCount + childPageCount;
+                        const size_t candidatePageCount = prevPageCount + childCost.pageCount;
 
                         if (candidatePageCount <= capacity &&
-                            candidatePageCount < costs.at(curKey).pageCount) {
-                            costs[curKey] = { candidatePageCount, childOption.selectionMask,
-                                              profitComplement };
+                            candidatePageCount < lowestCost.pageCount) {
+                            lowestCost = { candidatePageCount, childCost.childSelectionMask,
+                                           profitComplement };
                         }
                     }
+
+                    costs[{ cid, curMask, j, profitTarget }] = lowestCost;
                 }
             }
         }
